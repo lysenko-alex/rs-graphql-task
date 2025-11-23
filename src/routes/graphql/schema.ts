@@ -101,5 +101,224 @@ export function createSchema(prisma: PrismaClient, loaders: Loaders) {
     }),
   });
 
+  const CreateUserInput = new GraphQLInputObjectType({
+    name: 'CreateUserInput',
+    fields: {
+      name: { type: new GraphQLNonNull(GraphQLString) },
+      balance: { type: new GraphQLNonNull(GraphQLFloat) },
+    },
+  });
 
+  const ChangeUserInput = new GraphQLInputObjectType({
+    name: 'ChangeUserInput',
+    fields: {
+      name: { type: GraphQLString },
+      balance: { type: GraphQLFloat },
+    },
+  });
+
+  const CreatePostInput = new GraphQLInputObjectType({
+    name: 'CreatePostInput',
+    fields: {
+      title: { type: new GraphQLNonNull(GraphQLString) },
+      content: { type: new GraphQLNonNull(GraphQLString) },
+      authorId: { type: new GraphQLNonNull(UUIDType) },
+    },
+  });
+
+  const ChangePostInput = new GraphQLInputObjectType({
+    name: 'ChangePostInput',
+    fields: {
+      title: { type: GraphQLString },
+      content: { type: GraphQLString },
+    },
+  });
+
+  const CreateProfileInput = new GraphQLInputObjectType({
+    name: 'CreateProfileInput',
+    fields: {
+      isMale: { type: new GraphQLNonNull(GraphQLBoolean) },
+      yearOfBirth: { type: new GraphQLNonNull(GraphQLInt) },
+      userId: { type: new GraphQLNonNull(UUIDType) },
+      memberTypeId: { type: new GraphQLNonNull(MemberTypeIdEnum) },
+    },
+  });
+
+  const ChangeProfileInput = new GraphQLInputObjectType({
+    name: 'ChangeProfileInput',
+    fields: {
+      isMale: { type: GraphQLBoolean },
+      yearOfBirth: { type: GraphQLInt },
+      memberTypeId: { type: MemberTypeIdEnum },
+    },
+  });
+
+  const RootQueryType = new GraphQLObjectType({
+    name: 'RootQueryType',
+    fields: {
+      memberTypes: {
+        type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(MemberType))),
+        resolve: async () => {
+          return prisma.memberType.findMany();
+        },
+      },
+      memberType: {
+        type: MemberType,
+        args: {
+          id: { type: new GraphQLNonNull(MemberTypeIdEnum) },
+        },
+        resolve: async (_parent, args: { id: string }) => {
+          return prisma.memberType.findUnique({
+            where: { id: args.id },
+          });
+        },
+      },
+      users: {
+        type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(User))),
+        resolve: async (_parent, _args, _context, info: GraphQLResolveInfo) => {
+          const parsedInfo = parseResolveInfo(info) as ResolveTree | null;
+          
+          const userFields = parsedInfo?.fieldsByTypeName?.User;
+          const needsUserSubscribedTo = userFields?.userSubscribedTo !== undefined;
+          const needsSubscribedToUser = userFields?.subscribedToUser !== undefined;
+
+          const include: {
+            userSubscribedTo?: boolean | {
+              include: {
+                author: true;
+              };
+            };
+            subscribedToUser?: boolean | {
+              include: {
+                subscriber: true;
+              };
+            };
+          } = {};
+
+          if (needsUserSubscribedTo) {
+            include.userSubscribedTo = {
+              include: {
+                author: true,
+              },
+            };
+          }
+          if (needsSubscribedToUser) {
+            include.subscribedToUser = {
+              include: {
+                subscriber: true,
+              },
+            };
+          }
+
+          type UserWithIncludes = Prisma.UserGetPayload<{
+            include: {
+              userSubscribedTo?: {
+                include: {
+                  author: true;
+                };
+              };
+              subscribedToUser?: {
+                include: {
+                  subscriber: true;
+                };
+              };
+            };
+          }>;
+
+          const users = await prisma.user.findMany({
+            include: Object.keys(include).length > 0 ? include : undefined,
+          }) as UserWithIncludes[];
+
+          if (needsUserSubscribedTo || needsSubscribedToUser) {
+            const transformedUsers = users.map((user) => {
+              const transformed = { ...user } as Omit<UserWithIncludes, 'userSubscribedTo' | 'subscribedToUser'> & {
+                userSubscribedTo?: unknown[];
+                subscribedToUser?: unknown[];
+              };
+
+              if (needsUserSubscribedTo && user.userSubscribedTo) {
+                const subscriptions = user.userSubscribedTo as unknown as Array<{
+                  author: Prisma.UserGetPayload<{}>;
+                }>;
+                const authorList = subscriptions.map((sub) => sub.author).filter(Boolean) as unknown[];
+                loaders.userSubscribedToLoader.prime(user.id, authorList);
+                transformed.userSubscribedTo = authorList;
+              }
+
+              if (needsSubscribedToUser && user.subscribedToUser) {
+                const subscriptions = user.subscribedToUser as unknown as Array<{
+                  subscriber: Prisma.UserGetPayload<{}>;
+                }>;
+                const subscriberList = subscriptions.map((sub) => sub.subscriber).filter(Boolean) as unknown[];
+                loaders.subscribedToUserLoader.prime(user.id, subscriberList);
+                transformed.subscribedToUser = subscriberList;
+              }
+
+              return transformed;
+            });
+
+            return transformedUsers;
+          }
+
+          return users;
+        },
+      },
+      user: {
+        type: User,
+        args: {
+          id: { type: new GraphQLNonNull(UUIDType) },
+        },
+        resolve: async (_parent, args: { id: string }) => {
+          return prisma.user.findUnique({
+            where: { id: args.id },
+          });
+        },
+      },
+      posts: {
+        type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(Post))),
+        resolve: async () => {
+          return prisma.post.findMany();
+        },
+      },
+      post: {
+        type: Post,
+        args: {
+          id: { type: new GraphQLNonNull(UUIDType) },
+        },
+        resolve: async (_parent, args: { id: string }) => {
+          return prisma.post.findUnique({
+            where: { id: args.id },
+          });
+        },
+      },
+      profiles: {
+        type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(Profile))),
+        resolve: async () => {
+          return prisma.profile.findMany({
+            include: {
+              memberType: true,
+            },
+          });
+        },
+      },
+      profile: {
+        type: Profile,
+        args: {
+          id: { type: new GraphQLNonNull(UUIDType) },
+        },
+        resolve: async (_parent, args: { id: string }) => {
+          return prisma.profile.findUnique({
+            where: { id: args.id },
+            include: {
+              memberType: true,
+            },
+          });
+        },
+      },
+    },
+  });
+
+  return new GraphQLSchema({
+    query: RootQueryType,
+  });
 }
